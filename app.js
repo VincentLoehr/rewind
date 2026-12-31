@@ -114,15 +114,71 @@ function safeURL(u){return /^https:\/\/(images\.metahub\.space|static\.tvmaze\.c
 const ai=false,endpoint='https://mwfqkdqbatzdpuodnzrg.supabase.co',publicKey='sb_publishable_FdNuvL4bd6yO5mpJnoBybg_DXy-YlJH'
 let client=null,account=null,rev=0,base=new Map(),pending=false,running=false,blocked=false,checking=false,editSequence=0
 function state(t){let b=$('#cloud');b.textContent=t;b.title=t}
-function cloudReady(){
+function authMessage(err){
+ if(err.status===429||/rate limit/i.test(err.message))return 'Zu viele Versuche. Verwende die neueste E-Mail oder versuche es in einer Stunde erneut.'
+ if(err.code==='invalid_credentials')return 'E-Mail oder Passwort stimmt nicht. Prüfe die Adresse aus deiner Bestätigungsmail oder wähle „Passwort vergessen“.'
+ if(err.code==='email_not_confirmed')return 'Bestätige zuerst deine E-Mail über den neuesten Link.'
+ if(err.code==='same_password')return 'Wähle ein anderes Passwort als bisher.'
+ return 'Bitte versuche es erneut. '+err.message
+}
+const returnTo='https://vincentloehr.github.io/rewind/'
+function requestReset(){
+ const email=$('form').elements.email.value.trim()
+ pop('Passwort vergessen','<form>'+field('E-Mail','email',email,'email','required autocomplete="email"')+'<p>Öffne den neuesten Link im selben Browser auf diesem Gerät.</p>'+submit('Link anfordern')+'<p id="note" role="status"></p></form>')
+ $('form').onsubmit=async e=>{
+  e.preventDefault()
+  const f=e.target,note=$('#note')
+  f.inert=true
+  try{
+   const {error}=await client.auth.resetPasswordForEmail(f.elements.email.value.trim(),{redirectTo:returnTo})
+   if(error)throw error
+   note.textContent='Falls ein Konto existiert, erhältst du eine E-Mail. Prüfe auch den Spamordner.'
+   f.querySelector('button').disabled=true
+  }catch(err){note.textContent=authMessage(err)}
+  finally{f.inert=false}
+ }
+}
+function changePassword(user){
+ pop('Neues Passwort','<form>'+field('Neues Passwort','password','','password','required minlength="8" autocomplete="new-password"')+field('Passwort wiederholen','repeat','','password','required minlength="8" autocomplete="new-password"')+submit('Passwort speichern')+'<p id="note" role="status"></p></form>')
+ dlg.onclose=()=>{dlg.onclose=null;connect(user)}
+ $('form').onsubmit=async e=>{
+  e.preventDefault()
+  const f=e.target,note=$('#note'),password=f.elements.password.value
+  if(password!==f.elements.repeat.value){note.textContent='Die Passwörter stimmen nicht überein.';return}
+  f.inert=true
+  try{
+   const {error}=await client.auth.updateUser({password})
+   if(error)throw error
+   dlg.close();toast('Passwort gespeichert')
+  }catch(err){note.textContent=authMessage(err)}
+  finally{f.inert=false}
+ }
+}
+
+async function cloudReady(){
  if(!window.supabase)return state('Cloud offline')
- client=window.supabase.createClient(endpoint,publicKey,{auth:{storageKey:'rewind-cloud-v1',detectSessionInUrl:false}})
+ client=window.supabase.createClient(endpoint,publicKey,{auth:{storageKey:'rewind-cloud-v1',detectSessionInUrl:false,flowType:'pkce'}})
+ const query=new URLSearchParams(location.search),code=query.get('code')
+ let resetting=false
+ if(code||query.has('error')||location.hash.startsWith('#error=')){
+  history.replaceState(null,'',location.pathname)
+  try{
+   if(!code)throw Error()
+   const {data,error}=await client.auth.exchangeCodeForSession(code)
+   if(error||!data.session)throw Error()
+   if(data.redirectType==="recovery"){
+   resetting=true
+   changePassword(data.user)
+   dlg.addEventListener('close',()=>{resetting=false},{once:true})
+   }
+  }catch{pop('Link ungültig','<p>Öffne den neuesten Link im Browser, in dem du ihn angefordert hast. Bei bestätigter E-Mail kannst du dich direkt anmelden.</p>')}
+ }
  client.auth.onAuthStateChange((event,session)=>{
   if(account&&account.id!==session?.user?.id){
    if(pending||running||blocked){blocked=true;state('Sichern!');return}
    location.reload();return
   }
-  if(session&&!account)setTimeout(()=>connect(session.user),0)
+  if(session&&!account&&!resetting)setTimeout(()=>connect(session.user),0)
  })
 }
 function localStart(){
@@ -140,16 +196,16 @@ function start(){localStart()}
 function cloudMenu(){
  if(!client)return pop('Cloud offline','<p>Prüfe deine Internetverbindung und lade die Seite erneut. Deine lokale Sammlung bleibt erhalten.</p>')
  if(account)return pop('Persönliche Cloud','<p>'+esc(account.email)+'</p><p>'+esc($('#cloud').textContent)+'</p><p>Diese Sammlung ist mit deinem REWIND-Konto verbunden. Die lokale Sammlung bleibt getrennt.</p><div class="group">'+btn('Sicherung','backup()')+(blocked?btn('Cloud neu laden','discardChanges()'):btn('Aktualisieren','dlg.close();pull()'))+btn('Abmelden','logout()')+'</div>')
- pop('REWIND-Konto','<p>Deine persönliche Filmsammlung auf allen Geräten. Verwende ein eigenes REWIND-Konto.</p><form>'+field('E-Mail','email','','email','required autocomplete="email"')+field('Passwort','password','','password','required minlength="8" autocomplete="current-password"')+'<div class="group">'+submit('Anmelden')+'<button type="submit" class="line" value="new">Registrieren</button></div><p id="note" role="status"></p></form>')
+ pop('REWIND-Konto','<p>Deine persönliche Filmsammlung auf allen Geräten. Verwende ein eigenes REWIND-Konto.</p><form>'+field('E-Mail','email','','email','required autocomplete="email"')+field('Passwort','password','','password','required minlength="8" autocomplete="current-password"')+'<div class="group">'+submit('Anmelden')+'<button type="submit" class="line" value="new">Registrieren</button></div><button type="button" class="line" onclick="requestReset()">Passwort vergessen</button><p id="note" role="status"></p></form>')
  $('form').onsubmit=async e=>{
   e.preventDefault();let f=e.target,note=$('#note'),isNew=e.submitter?.value==='new',args=Object.fromEntries(new FormData(f))
-  f.inert=true;note.textContent='Verbindung wird geprüft …'
+  args.email=args.email.trim();f.inert=true;note.textContent='Verbindung wird geprüft …'
   try{
-   let {data,error}=isNew?await client.auth.signUp({...args,options:{emailRedirectTo:location.origin+location.pathname}}):await client.auth.signInWithPassword(args)
+   let {data,error}=isNew?await client.auth.signUp({...args,options:{emailRedirectTo:returnTo}}):await client.auth.signInWithPassword(args)
    if(error)throw error
-   if(!data.session){note.textContent='Bitte bestätige die E-Mail und melde dich danach hier an.';f.reset()}
+   if(!data.session){note.textContent='Bei einem neuen Konto bestätige die E-Mail. Bereits registriert? Wähle Anmelden oder Passwort vergessen.';f.reset()}
    else{dlg.close();connect(data.user)}
-  }catch(err){note.textContent='Anmeldung nicht möglich. '+err.message}
+  }catch(err){note.textContent=authMessage(err)}
   finally{f.inert=false}
  }
 }
